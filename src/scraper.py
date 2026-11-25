@@ -35,7 +35,7 @@ TODAY = datetime.now(ZoneInfo("Asia/Jakarta")).date()
 TIMEOUT = 15
 DELAY = 0.4
 
-MAX_ARTICLES = 18
+MAX_ARTICLES = 30
 SEARCH_WINDOW_DAYS = 45
 
 MIN_SUCCESSFUL_ARTICLES = 1
@@ -70,6 +70,7 @@ OFFER_PATTERN = re.compile(
     r"\bgratis\b|"
     r"\bbeli\s+\d|"
     r"\bdiskon\b|"
+    r"\bhemat\s+rp\.?\s*\d|"
     r"\bharga\s+(?:promo|normal|spesial)\b|"
     r"\btebus\s+murah\b",
     re.IGNORECASE,
@@ -77,14 +78,30 @@ OFFER_PATTERN = re.compile(
 
 NOISE_PREFIX = re.compile(
     r"^(?:"
-    r"buruan\b|bagi moms\b|selain\b|supaya\b|nah\b|"
-    r"melansir\b|pembayaran\b|khusus pembayaran\b|"
-    r"berlaku untuk\b|maksimal\b|tidak berlaku\b|"
-    r"minimal belanja\b|diskon aplikasi\b|"
-    r"baca juga\b|cek berita\b|"
-    r"promo alfamart\b|promo indomaret\b|"
-    r"kuota harian\b|syarat dan ketentuan\b"
+    r"syarat(?: dan ketentuan)?\b|s&k\b|ketentuan\b|berlaku\b|"
+    r"promo berlaku\b|periode promo\b|tanggal promo\b|cek juga\b|"
+    r"jangan lewatkan\b|yuk\b|ayo\b|buruan\b|info lengkap\b|"
+    r"ikuti\b|sumber\b|catatan\b|bagi moms\b|selain\b|supaya\b|nah\b|"
+    r"melansir\b|pembayaran\b|khusus pembayaran\b|berlaku untuk\b|"
+    r"maksimal\b|tidak berlaku\b|minimal belanja\b|limit maks\b|"
+    r"diskon aplikasi\b|kuota harian\b|tersedia nasional\b|"
+    r"baca juga\b|cek berita\b|promo alfamart\b|promo alfamidi\b|"
+    r"promo indomaret\b|apa benefit\b|apa saja\b|bagaimana\b|"
+    r"mengapa\b|kenapa\b"
     r")",
+    re.IGNORECASE,
+)
+
+EDITORIAL_PRODUCT_PREFIX = re.compile(
+    r"^(?:promo(?:si)?\b|diskon\b|katalog\b|apa\b|berapa\b|"
+    r"bagaimana\b|gimana\b|kenapa\b|mengapa\b|apakah\b|"
+    r"daftar\b|simak\b|ketahui\b|berikut\b|inilah\b|"
+    r"yuk\b|ayo\b|buruan\b|jangan\s+lewatkan\b|"
+    r"belanja\b|manfaatkan\b|memanfaatkan\b|menikmati\b|"
+    r"mulai\s+dari\b|langsung\b|"
+    r"info\s+(?:promo|lengkap)\b|cara\s+(?:mendapatkan|mengikuti)\b|"
+    r"memanfaatkan\b|menikmati\b|mendapatkan\b|"
+    r"kalau\s+(?:kamu|anda)\b|jika\s+(?:kamu|anda)\b)",
     re.IGNORECASE,
 )
 
@@ -409,7 +426,11 @@ def discover_articles(
     listing_log = []
     seen_urls = set()
 
-    listing_urls = [("Beranda", HOME_URL)] + list(MERCHANT_CATEGORY_URLS.items())
+    listing_urls = [
+        ("Beranda", HOME_URL),
+        ("Terbaru", urljoin(HOME_URL, "terbaru/")),
+        ("Katalog Belanja", urljoin(HOME_URL, "katalog-belanja/")),
+    ] + list(MERCHANT_CATEGORY_URLS.items())
     for page_number, (merchant_scope, listing_url) in enumerate(listing_urls, start=1):
         say(f"[DAFTAR {page_number}/{len(listing_urls)}] Membaca {merchant_scope}...")
         say(f"  URL: {listing_url}")
@@ -606,7 +627,8 @@ def split_product_offer(
     """
     text = re.sub(r"\s+", " ", line).strip()
 
-    delimiter_pattern = re.compile(r":|[–—]")
+    # Promo KatalogPromosi lazimnya menulis "NAMA → HARGA".
+    delimiter_pattern = re.compile(r"\s(?:→|➜|->|⇒)\s|:|[–—]")
 
     offer_start = re.compile(
         r"^(?:"
@@ -628,13 +650,45 @@ def split_product_offer(
         if not name_candidate or not offer_candidate:
             continue
 
-        if len(name_candidate) > 140:
+        if len(name_candidate) > 220:
             continue
 
-        if len(name_candidate.split()) > 20:
+        if len(name_candidate.split()) > 30:
             continue
 
         if offer_start.match(offer_candidate):
+            return name_candidate, offer_candidate
+
+    # Dukung baris tanpa panah: "NAMA PRODUK Harga Promo Rp...".
+    marker_patterns = (
+        r"\bHarga\s+Promo\b",
+        r"\bHarga\s+Spesial\b",
+        r"\bHarga\s+Normal\b",
+        r"\bDiskon\s*\d{1,3}(?:[.,]\d+)?\s*%",
+        r"\bPotongan(?:\s+Harga)?\s*\d+\s*%",
+        r"\bHemat\s+Rp\.?\s*\d",
+        r"\bBeli\s+\d+\b",
+        r"\bGratis\s+\d+\b",
+        r"\bTebus\s+Murah\b",
+        r"\bCashback\b",
+        r"\bVoucher\b",
+        r"\bKupon\b",
+        r"\bRp\.?\s*\d",
+    )
+    positions = [
+        match.start()
+        for pattern in marker_patterns
+        if (match := re.search(pattern, text, flags=re.IGNORECASE))
+    ]
+    if positions:
+        start = min(positions)
+        name_candidate = text[:start].strip().rstrip(":-–— ")
+        offer_candidate = text[start:].strip()
+        if (
+            3 <= len(name_candidate) <= 220
+            and len(name_candidate.split()) <= 30
+            and OFFER_PATTERN.search(offer_candidate)
+        ):
             return name_candidate, offer_candidate
 
     return None, None
@@ -648,7 +702,7 @@ def parse_product_line(
     line = re.sub(r"\s+", " ", raw_line).strip()
     line = re.sub(r"^[\-\*\u2022]+\s*", "", line)
 
-    if len(line) < 8 or len(line) > 280:
+    if len(line) < 8 or len(line) > 650:
         return None
 
     # Jangan menganggap artikel merchant lain atau ketentuan pembayaran
@@ -659,6 +713,17 @@ def parse_product_line(
     product_name, offer_text = split_product_offer(line)
 
     if not product_name or not offer_text:
+        return None
+
+    # Baris artikel pembuka/FAQ kadang mengandung "Beli 1 Gratis 1" atau
+    # persentase kampanye, tetapi bukan nama produk individual.
+    if EDITORIAL_PRODUCT_PREFIX.search(product_name):
+        return None
+    if len(product_name.split()) >= 16 and re.search(
+        r"[,!?;]|\b(?:kamu|anda|berbagai|penawaran|langsung|belanja)\b",
+        product_name,
+        re.IGNORECASE,
+    ):
         return None
 
     if not OFFER_PATTERN.search(offer_text):
@@ -683,6 +748,17 @@ def parse_product_line(
         return None
 
     prices = rupiah_numbers(offer_text)
+    explicit_savings_match = re.search(
+        r"\b(?:diskon|potongan(?:\s+harga)?|hemat)\s*(?:nominal\s*)?"
+        r"Rp\.?\s*([0-9][0-9.,]*)",
+        offer_text,
+        flags=re.IGNORECASE,
+    )
+    explicit_savings = (
+        int(re.sub(r"\D", "", explicit_savings_match.group(1)))
+        if explicit_savings_match
+        else None
+    )
 
     normal_price = labeled_price(
         offer_text,
@@ -742,7 +818,7 @@ def parse_product_line(
             else "offer_price"
         )
 
-    elif prices and bundle_match:
+    elif prices and bundle_match and explicit_savings is None:
         # Beli 2 Rp25.000 adalah nominal penawaran paket,
         # bukan otomatis harga satu unit.
         promo_price = prices[0]
@@ -770,7 +846,7 @@ def parse_product_line(
             price_basis = "offer_price"
             quality_flags.append("price_inferred")
 
-    elif prices:
+    elif prices and explicit_savings is None:
         promo_price = prices[0]
         price_method = "first_offer_amount_needs_verification"
         price_basis = "unverified_offer_amount"
@@ -803,11 +879,37 @@ def parse_product_line(
         offer_text,
         flags=re.IGNORECASE,
     )
+    stated_discount_match = re.search(
+        r"\bdiskon\s*(\d{1,3}(?:[.,]\d+)?)\s*%",
+        offer_text,
+        flags=re.IGNORECASE,
+    )
+    free_bundle_match = re.search(
+        r"\bbeli\s*(\d+)\s*gratis\s*(\d+)\b",
+        offer_text,
+        flags=re.IGNORECASE,
+    )
+    source_discount_percent = None
+    source_discount_basis = None
+    if stated_discount_match:
+        source_discount_percent = float(
+            stated_discount_match.group(1).replace(",", ".")
+        )
+        source_discount_basis = "Persentase tertulis di sumber"
+    elif free_bundle_match:
+        paid = int(free_bundle_match.group(1))
+        free = int(free_bundle_match.group(2))
+        if paid + free > 0:
+            source_discount_percent = round(free / (paid + free) * 100, 2)
+            source_discount_basis = "Estimasi dari jumlah barang gratis"
 
     return {
         "product_text": product_name,
         "promo_price": promo_price,
         "normal_price": normal_price,
+        "source_discount_savings_rp": explicit_savings,
+        "source_discount_percent": source_discount_percent,
+        "source_discount_basis": source_discount_basis,
         "price_parse_method": price_method,
         "price_basis": price_basis,
         "purchase_condition": (
@@ -842,6 +944,8 @@ def article_container(soup: BeautifulSoup):
     Hapus sidebar dan rekomendasi yang berisiko ikut terbaca.
     """
     selectors = [
+        "article .entry-content",
+        ".entry-content",
         ".detail__body",
         ".detail__body-text",
         ".detail-body",
@@ -1070,17 +1174,6 @@ def fetch_article(
         )
 
         result["summary"] = " ".join(lead_paragraphs[:3])[:1200]
-        result["promo_images"] = []
-        for image in container.find_all("img"):
-            image_url = image.get("data-src") or image.get("data-lazy-src") or image.get("src")
-            if not image_url or image_url.startswith("data:"):
-                continue
-            result["promo_images"].append({
-                "url": urljoin(final_url, image_url),
-                "alt": (image.get("alt") or "").strip(),
-            })
-        result["promo_images"] = result["promo_images"][:30]
-
         for product in products:
             product["merchant"] = result["merchant"]
             product["campaign_title"] = title

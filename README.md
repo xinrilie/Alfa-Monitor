@@ -1,6 +1,6 @@
 # Merchants Monitor
 
-Scraper promo Alfamart, Alfamidi, dan Indomaret dari [KatalogPromosi](https://katalogpromosi.com/). Scraper membaca beranda dan halaman kategori tiap merchant, menyimpan tautan artikel, tanggal terbit, periode promo, ringkasan, gambar katalog, serta baris produk yang dapat dibaca sebagai teks.
+Scraper promo Alfamart, Alfamidi, dan Indomaret dari [KatalogPromosi](https://katalogpromosi.com/). Scraper membaca halaman kategori dan mengambil nama serta harga produk dari teks artikel.
 
 ## Menjalankan
 
@@ -14,7 +14,7 @@ python run_promo_monitor.py
 Untuk mengambil data saja tanpa normalisasi:
 
 ```powershell
-python src/merchants_monitor/scraper.py
+python src/scraper.py
 ```
 
 ## Struktur
@@ -33,8 +33,4 @@ merchants-monitor/
 └── requirements.txt
 ```
 
-Workbook hasil pipeline berada di `data/processed/promo_monitor.xlsx`. Isinya satu tabel promo dengan filter merchant, status, dan masa berlaku. Harga hanya diisi jika terbaca jelas sebagai data produk; katalog yang hanya berupa gambar tetap bisa dibuka lewat tautan sumber. File data mentah dan laporan run tersimpan lokal dan diabaikan Git.
-
-## Catatan sumber
-
-Konten dan tanggal berlaku mengikuti informasi yang diterbitkan KatalogPromosi. Gambar katalog disertakan sebagai URL; produk yang hanya tertulis di dalam gambar belum diekstrak melalui OCR.
+Workbook hasil pipeline berada di `data/processed/promo_products.xlsx`. Isinya hanya baris produk yang terbaca dari teks artikel, termasuk keterangan penawaran seperti “Beli 5” atau diskon yang dinyatakan sumber. Diskon dihitung dari harga hanya jika harga normal dan promo tersedia. File data mentah dan laporan run tersimpan lokal dan diabaikan Git.

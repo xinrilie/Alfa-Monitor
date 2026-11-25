@@ -1,19 +1,19 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.worksheet.table import Table, TableStyleInfo
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RAW_JSON = PROJECT_ROOT / "data" / "raw" / "promo_catalog_module_a.json"
 CLEAN_JSON = PROJECT_ROOT / "data" / "processed" / "promo_catalog_module_a_clean.json"
-OUTPUT_XLSX = PROJECT_ROOT / "data" / "processed" / "promo_monitor.xlsx"
+OUTPUT_XLSX = PROJECT_ROOT / "data" / "processed" / "promo_products.xlsx"
 MERCHANTS = ("Alfamart", "Alfamidi", "Indomaret")
 
 
@@ -47,11 +47,37 @@ def date_span(start: Any, end: Any) -> str:
 
 def product_is_clear(row: dict[str, Any]) -> bool:
     name = " ".join(str(row.get("product_text") or "").split()).casefold()
-    if not name or name.startswith(("q:", "apa saja", "produk apa", "katalog promo", "katalog belanja")):
+    if not name or name.startswith((
+        "q:", "apa", "berapa", "bagaimana", "kenapa", "mengapa",
+        "promo", "diskon", "daftar lengkap promo", "produk apa",
+        "katalog promo", "katalog belanja", "yuk", "ayo", "buruan",
+        "belanja", "manfaatkan", "memanfaatkan", "menikmati",
+        "mulai dari", "langsung",
+    )):
+        return False
+    if len(name.split()) >= 16 and any(
+        cue in name for cue in (" berbagai ", " penawaran ", " langsung ", " kamu ", " anda ")
+    ):
         return False
     if name in {"shopeepay", "spaylater", "gopay", "dana", "qris", "cashback"}:
         return False
     return True
+
+
+def displayed_discount(item: dict[str, Any]):
+    value = item.get("discount_percent")
+    if value is not None:
+        return value
+    value = item.get("source_discount_percent")
+    if value is not None:
+        return value
+    offer = str(item.get("offer_text") or "")
+    match = re.search(r"\bbeli\s*(\d+)\s*gratis\s*(\d+)\b", offer, re.I)
+    if match:
+        paid, free = map(int, match.groups())
+        if paid + free:
+            return round(free / (paid + free) * 100, 2)
+    return None
 
 
 def build_rows(catalog: dict[str, Any]) -> list[list[Any]]:
@@ -75,11 +101,9 @@ def build_rows(catalog: dict[str, Any]) -> list[list[Any]]:
     rows = []
     for article in articles:
         source_url = article["source_url"]
-        item_rows = products_by_url.get(source_url) or [None]
-        for product in item_rows:
-            item = product or {}
-            promo_name = item.get("product_text") or article.get("title") or "Promo"
-            category = item.get("section") or article.get("campaign_type") or "Promo"
+        for item in products_by_url.get(source_url, []):
+            promo_name = item.get("product_text") or ""
+            category = item.get("section") or "Promo"
             if category == "Lainnya":
                 category = "Promo"
             published = as_excel_date(article.get("published_at"))
@@ -89,8 +113,13 @@ def build_rows(catalog: dict[str, Any]) -> list[list[Any]]:
                 article.get("merchant"),
                 item.get("normal_price"),
                 item.get("promo_price"),
-                item.get("discount_amount"),
-                item.get("discount_percent"),
+                (
+                    item.get("discount_amount")
+                    if item.get("discount_amount") is not None
+                    else item.get("source_discount_savings_rp")
+                ),
+                displayed_discount(item),
+                item.get("offer_text") or item.get("purchase_condition"),
                 date_span(article.get("valid_from"), article.get("valid_until")),
                 "Aktif" if article.get("promo_status") == "active" else "Akan Datang",
                 published,
@@ -109,7 +138,7 @@ def build_report() -> Path:
     sheet.title = "Promo"
     sheet.sheet_view.showGridLines = False
 
-    sheet.merge_cells("A1:K1")
+    sheet.merge_cells("A1:L1")
     sheet["A1"] = "PROMO ALFAMART · ALFAMIDI · INDOMARET"
     sheet["A1"].font = Font(name="Arial", size=15, bold=True, color="17365D")
     sheet["A1"].alignment = Alignment(vertical="center")
@@ -120,8 +149,8 @@ def build_report() -> Path:
         checked_label = datetime.fromisoformat(checked_at).strftime("%d %b %Y %H:%M WIB")
     except ValueError:
         checked_label = checked_at
-    note = f"Sumber: KatalogPromosi | Update terakhir: {checked_label} | Harga kosong jika katalog hanya tersedia sebagai gambar. Klik ‘Lihat Promo’ untuk detail."
-    sheet.merge_cells("A2:K2")
+    note = f"Sumber: KatalogPromosi | Update terakhir: {checked_label} | Promo gratis: diskon estimasi dari jumlah unit (asumsi nilai per unit sama). Klik ‘Lihat Promo’ untuk detail."
+    sheet.merge_cells("A2:L2")
     sheet["A2"] = note
     sheet["A2"].font = Font(name="Arial", size=9, italic=True, color="5B6573")
     sheet["A2"].alignment = Alignment(wrap_text=True, vertical="center")
@@ -129,9 +158,9 @@ def build_report() -> Path:
     sheet.row_dimensions[3].height = 8
 
     headers = [
-        "Nama Produk / Promo", "Kategori", "Merchant",
+        "Nama Produk", "Kategori", "Merchant",
         "Harga Normal/Acuan (Rp)", "Harga Promo (Rp)", "Hemat (Rp)",
-        "Diskon (%)", "Masa Berlaku", "Status", "Update", "Link Promo",
+        "Diskon (%)", "Keterangan Promo", "Masa Berlaku", "Status", "Update", "Link Promo",
     ]
     for column, header in enumerate(headers, start=1):
         cell = sheet.cell(row=4, column=column, value=header)
@@ -141,47 +170,39 @@ def build_report() -> Path:
     sheet.row_dimensions[4].height = 34
 
     for row_num, values in enumerate(rows, start=5):
-        for column, value in enumerate(values[:11], start=1):
+        for column, value in enumerate(values[:12], start=1):
             cell = sheet.cell(row=row_num, column=column, value=value)
             cell.font = Font(name="Arial", size=10, color="243447")
-            cell.alignment = Alignment(vertical="center", wrap_text=column in {1, 2, 8})
+            cell.alignment = Alignment(vertical="center", wrap_text=column in {1, 2, 8, 9})
+            if row_num % 2 == 0:
+                cell.fill = PatternFill("solid", fgColor="DCE6F1")
             if column in {4, 5, 6} and isinstance(value, (int, float)):
                 cell.number_format = '"Rp" #,##0'
             elif column == 7 and isinstance(value, (int, float)):
                 cell.number_format = '0.0"%"'
-            elif column == 10 and value:
-                cell.number_format = "dd mmm yyyy"
             elif column == 11 and value:
+                cell.number_format = "dd mmm yyyy"
+            elif column == 12 and value:
                 cell.hyperlink = value
                 cell.value = "Lihat Promo"
                 cell.style = "Hyperlink"
-            elif column == 9:
+            elif column == 10:
                 cell.fill = PatternFill("solid", fgColor="E2F0D9" if value == "Aktif" else "D9EAF7")
                 cell.font = Font(name="Arial", size=10, bold=True, color="243447")
         sheet.row_dimensions[row_num].height = 25
 
-    if rows:
-        table = Table(displayName="PromoTable", ref=f"A4:K{4 + len(rows)}")
-        table.tableStyleInfo = TableStyleInfo(
-            name="TableStyleMedium2",
-            showFirstColumn=False,
-            showLastColumn=False,
-            showRowStripes=True,
-            showColumnStripes=False,
-        )
-        sheet.add_table(table)
-    else:
-        sheet["A5"] = "Belum ada promo aktif atau akan datang. Jalankan scraper untuk memperbarui data."
-        sheet.merge_cells("A5:K5")
+    if not rows:
+        sheet["A5"] = "Belum ada rincian produk promo terbaca dari teks artikel. Jalankan scraper untuk memperbarui data."
+        sheet.merge_cells("A5:L5")
 
     widths = {
         "A": 42, "B": 24, "C": 16, "D": 21, "E": 18, "F": 16,
-        "G": 13, "H": 23, "I": 16, "J": 16, "K": 16,
+        "G": 13, "H": 34, "I": 23, "J": 16, "K": 16, "L": 16,
     }
     for column, width in widths.items():
         sheet.column_dimensions[column].width = width
     sheet.freeze_panes = "A5"
-    sheet.auto_filter.ref = f"A4:K{4 + len(rows)}" if rows else "A4:K4"
+    sheet.auto_filter.ref = f"A4:L{4 + len(rows)}" if rows else "A4:L4"
     sheet.sheet_properties.pageSetUpPr.fitToPage = True
     sheet.page_setup.orientation = "landscape"
     sheet.page_setup.fitToWidth = 1

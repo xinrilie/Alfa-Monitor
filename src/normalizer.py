@@ -84,6 +84,7 @@ def write_csv(path: Path, rows: list[dict]) -> None:
         "normal_price",
         "discount_amount",
         "discount_percent",
+        "source_discount_percent",
         "discount_calculation_status",
         "price_basis",
         "bundle_quantity",
@@ -399,6 +400,15 @@ def normalize_product(
         row["discount_calculation_status"] = (
             "calculated_same_offer_basis"
         )
+
+    # Jika sumber menuliskan persentase diskon secara eksplisit,
+    # tampilkan nilainya meski harga normal tidak tersedia untuk hitung ulang.
+    if (
+        row["discount_percent"] is None
+        and is_number(row.get("source_discount_percent"))
+    ):
+        row["discount_percent"] = row["source_discount_percent"]
+        row["discount_calculation_status"] = "stated_by_source"
 
     # -----------------------------------------------------
     # Status tanggal yang konsisten dengan tanggal referensi

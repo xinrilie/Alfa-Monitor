@@ -28,7 +28,7 @@ OUTPUT_FILES = [
     PROCESSED_DIR / "promo_active_clean.csv",
     PROCESSED_DIR / "promo_history_clean.csv",
     PROCESSED_DIR / "promo_price_review_remaining.csv",
-    PROCESSED_DIR / "promo_monitor.xlsx",
+    PROCESSED_DIR / "promo_products.xlsx",
 ]
 
 LOG_DIR = BASE_DIR / "reports"
@@ -211,8 +211,16 @@ def validate_scrape(previous_attempt_sig, previous_raw_sig):
 
     if validation.get("valid") is not True:
         print(json.dumps(validation, ensure_ascii=False, indent=2))
+        if RAW_JSON.is_file() and signature(RAW_JSON) == previous_raw_sig:
+            print(
+                "PERINGATAN: hasil scrape terbaru tidak lengkap. "
+                "Katalog terakhir yang valid tetap dipakai; "
+                "data merchant yang tidak ditemukan tidak akan hilang."
+            )
+            return "previous_valid_catalog"
         raise RuntimeError(
-            "Validasi scraping gagal. Normalisasi dibatalkan."
+            "Validasi scraping gagal dan belum ada katalog lama yang aman "
+            "untuk dipakai. Normalisasi dibatalkan."
         )
 
     if not RAW_JSON.is_file():
@@ -301,10 +309,11 @@ def main():
             SCRAPER, "[1/5] SCRAPING KATALOG PROMO", SCRAPER_TIMEOUT,
         )
 
-        run_step(
+        validation_mode = run_step(
             log, "validation", validate_scrape,
             previous_attempt_sig, previous_raw_sig,
         )
+        log["catalog_mode"] = validation_mode or "fresh_catalog"
 
         normalize_started_ns = time.time_ns()
         run_step(
@@ -322,7 +331,11 @@ def main():
             normalize_started_ns,
         )
 
-        log["status"] = "success"
+        log["status"] = (
+            "success_with_warning"
+            if validation_mode == "previous_valid_catalog"
+            else "success"
+        )
 
     except KeyboardInterrupt:
         log["status"] = "interrupted"
@@ -360,7 +373,7 @@ def main():
     print(f"Durasi: {log['duration_seconds']} detik")
     print("=" * 60)
 
-    return 0 if log["status"] == "success" else 1
+    return 0 if log["status"] in {"success", "success_with_warning"} else 1
 
 
 if __name__ == "__main__":
